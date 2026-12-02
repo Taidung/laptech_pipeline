@@ -1,0 +1,66 @@
+name: laplap_pipeline
+
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.55
+    container_name: seaweedfs
+    restart: unless-stopped
+    command:
+      server
+      -filer
+      -s3
+      -dir=/data
+      -ip=seaweedfs
+      -ip.bind=0.0.0.0
+      -master.volumeSizeLimitMB=1024
+      -volume.max=0
+      -s3.config=/etc/seaweedfs/s3.json
+      -s3.port.iceberg=8181
+    ports:
+      - "9333:9333"   # master UI / API
+      - "8080:8080"   # volume server
+      - "8888:8888"   # filer UI / API
+      - "8333:8333"   # S3 API
+      - "8181:8181"   # Iceberg REST catalog
+    volumes:
+      - seaweedfs_data:/data
+      - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: 
+        - CMD-SHELL
+        - |
+          wget -q -T 2 -O /dev/null http://localhost:9333/cluster/healthz || exit 1
+          wget -q -T 2 -O /dev/null http://localhost:8080/healthz || exit 1
+          wget -q -T 2 -O /dev/null http://localhost:8888/healthz || exit 1
+          wget -q -T 2 -O /dev/null http://localhost:8333/healthz || exit 1
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  seaweedfs-init:
+    image: amazon/aws-cli:2.34.0
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${SEAWEEDFS_ADMIN_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${SEAWEEDFS_ADMIN_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://seaweedfs:8333
+      AWS_PAGER: ""
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        staging=$$(aws s3api list-buckets --query "Buckets[?Name=='staging'].Name | [0]" --output json)
+        if [ "$$staging" = null ]; then
+          aws s3api create-bucket --bucket staging
+        fi
+
+        warehouse=$$(aws s3tables list-table-buckets --prefix warehouse --query "tableBuckets[?name=='warehouse'].name | [0]" --output json)
+        if [ "$$warehouse" = null ]; then
+          aws s3tables create-table-bucket --name warehouse
+        fi
+
+volumes:
+  seaweedfs_data:
